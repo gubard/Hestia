@@ -5,6 +5,7 @@ using Hestia.Contract.Services;
 using Hestia.Db.Services;
 using Nestor.Db.Helpers;
 using Nestor.Db.LiteDb.Helpers;
+using Nestor.Db.Models;
 using Zeus.Helpers;
 
 DefaultBsonDocument.AddDefaultBsonDocument(
@@ -12,7 +13,7 @@ DefaultBsonDocument.AddDefaultBsonDocument(
     i => new ToDoEntity { Id = i }.ToBsonDocument()
 );
 
-var migration = new Dictionary<int, string>();
+var migration = new Dictionary<int, SqlQuery>();
 
 foreach (var (key, value) in SqliteMigration.Migrations)
 {
