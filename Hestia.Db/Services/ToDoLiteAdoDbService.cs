@@ -161,13 +161,17 @@ public sealed class ToDoLiteAdoDbService
     )
     {
         var items = cloneItems
-            .SelectAsMemory(x =>
-                x.CloneIds.SelectAsMemory(y => Clone(allEntities, allEntities[y], x.ParentId))
-                    .SelectMany()
+            .Select(x =>
+                x.CloneIds.Select(y => Clone(allEntities, allEntities[y], x.ParentId))
+                    .SelectMany(y => y)
             )
-            .SelectMany();
+            .SelectMany(x => x)
+            .ToArray();
 
-        await command.ExecuteNonQueryAsync(items.ToArray().CreateInsertQuery(), ct);
+        if (items.Length != 0)
+        {
+            await command.ExecuteNonQueryAsync(items.ToArray().CreateInsertQuery(), ct);
+        }
     }
 
     private IEnumerable<ToDoEntity> Clone(
@@ -852,7 +856,10 @@ public sealed class ToDoLiteAdoDbService
             entity.OrderIndex = (uint)siblingCount + 1;
         }
 
-        await command.ExecuteNonQueryAsync(adds.ToArray().CreateInsertQuery(), ct);
+        if (adds.Count != 0)
+        {
+            await command.ExecuteNonQueryAsync(adds.ToArray().CreateInsertQuery(), ct);
+        }
     }
 
     private HestiaGetResponse CreateGetResponse(
