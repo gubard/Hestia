@@ -10,7 +10,6 @@ using Hestia.Contract.Models;
 using Hestia.Contract.Services;
 using Nestor.Db.LiteDb.Services;
 using Nestor.Db.Models;
-using Nestor.Db.Services;
 using UltraLiteDB;
 
 namespace Hestia.Db.Services;
@@ -35,7 +34,7 @@ public sealed class ToDoLiteDbService
         _factoryOptions = factoryOptions;
     }
 
-    public override ConfiguredValueTaskAwaitable<HestiaGetResponse> GetAsync(
+    public override ConfiguredValueTaskAwaitable<Result<HestiaGetResponse>> GetAsync(
         HestiaGetRequest request,
         CancellationToken ct
     )
@@ -127,16 +126,7 @@ public sealed class ToDoLiteDbService
                     edits.ToItemsArray()
                 );
 
-                Delete(
-                    db,
-                    options,
-                    idempotentId,
-                    request.DeleteIds,
-                    allItems,
-                    edits,
-                    gaiaValues,
-                    ct
-                );
+                Delete(db, options, idempotentId, request.DeleteIds, allItems, edits, gaiaValues);
 
                 return TaskHelper.ConfiguredCompletedTask;
             },
@@ -226,7 +216,7 @@ public sealed class ToDoLiteDbService
         );
     }
 
-    private async ValueTask<HestiaGetResponse> GetCore(
+    private async ValueTask<Result<HestiaGetResponse>> GetCore(
         HestiaGetRequest request,
         CancellationToken ct
     )
@@ -749,8 +739,7 @@ public sealed class ToDoLiteDbService
         Guid[] ids,
         FrozenDictionary<Guid, ToDoEntity> allItems,
         AutoDictionary<Guid, EditToDoEntity> edits,
-        DbValues dbValues,
-        CancellationToken ct
+        DbValues dbValues
     )
     {
         if (ids.Length == 0)
