@@ -1,4 +1,5 @@
 ﻿using System.Collections.Frozen;
+using System.Data.Common;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,30 +9,30 @@ using Gaia.Services;
 using Hestia.Contract.Helpers;
 using Hestia.Contract.Models;
 using Hestia.Contract.Services;
-using Nestor.Db.LiteDb.Services;
+using Microsoft.Extensions.Logging;
+using Nestor.Db.Helpers;
 using Nestor.Db.Models;
-using UltraLiteDB;
+using Nestor.Db.Services;
 
 namespace Hestia.Db.Services;
 
-public sealed class ToDoLiteDbService
-    : LiteDbService<HestiaGetRequest, HestiaPostRequest, HestiaGetResponse, HestiaPostResponse>,
+public sealed class ToDoLiteAdoDbService
+    : AdoDbService<HestiaGetRequest, HestiaPostRequest, HestiaGetResponse, HestiaPostResponse>,
         IToDoDbService,
         IToDoDbCache
 {
-    public ToDoLiteDbService(
-        IUltraLiteDatabaseFactory factory,
+    public ToDoLiteAdoDbService(
+        IAdoDatabaseFactory factory,
         IFactory<DbValues> dbValuesFactory,
         ToDoParametersFillerService toDoParametersFillerService,
         IToDoValidator toDoValidator,
-        IFactory<DbServiceOptions> factoryOptions
+        ILogger logger
     )
-        : base(factory, nameof(ToDoEntity))
+        : base(factory, logger)
     {
         _dbValuesFactory = dbValuesFactory;
         _toDoParametersFillerService = toDoParametersFillerService;
         _toDoValidator = toDoValidator;
-        _factoryOptions = factoryOptions;
     }
 
     public override ConfiguredValueTaskAwaitable<Result<HestiaGetResponse>> GetAsync(
@@ -44,12 +45,12 @@ public sealed class ToDoLiteDbService
 
     public ConfiguredValueTaskAwaitable UpdateAsync(HestiaPostRequest source, CancellationToken ct)
     {
-        return UpdateCore(source, ct).ConfigureAwait(false);
+        return TaskHelper.ConfiguredCompletedTask;
     }
 
     public ConfiguredValueTaskAwaitable UpdateAsync(HestiaGetResponse source, CancellationToken ct)
     {
-        return UpdateCore(source, ct).ConfigureAwait(false);
+        return TaskHelper.ConfiguredCompletedTask;
     }
 
     protected override ConfiguredValueTaskAwaitable ExecuteAsync(
@@ -59,16 +60,14 @@ public sealed class ToDoLiteDbService
         CancellationToken ct
     )
     {
-        return ExecuteCore(idempotentId, response, request, ct).ConfigureAwait(false);
+        return ExecuteCore(response, request, ct).ConfigureAwait(false);
     }
 
     private readonly IFactory<DbValues> _dbValuesFactory;
     private readonly ToDoParametersFillerService _toDoParametersFillerService;
     private readonly IToDoValidator _toDoValidator;
-    private readonly IFactory<DbServiceOptions> _factoryOptions;
 
     private async ValueTask ExecuteCore(
-        Guid idempotentId,
         HestiaPostResponse response,
         HestiaPostRequest request,
         CancellationToken ct
@@ -80,30 +79,28 @@ public sealed class ToDoLiteDbService
         var database = await Factory.CreateAsync(ct);
 
         await database.ExecuteAsync(
-            db =>
+            async command =>
             {
-                var collection = db.GetToDoEntityCollection();
-                var options = _factoryOptions.Create();
+                var collection = await command
+                    .ReadToDosAsync(ToDosExt.SelectQuery, ct)
+                    .ToArrayAsync();
 
-                Create(
-                    db,
-                    collection,
-                    options,
-                    idempotentId,
-                    response,
-                    request.Creates,
-                    gaiaValues
-                );
+                var allItems = collection.ToDictionary(x => x.Id).ToFrozenDictionary();
 
-                var allItems = collection
-                    .FindAll()
-                    .Select(x => x.ToToDoEntity())
-                    .ToDictionary(x => x.Id)
-                    .ToFrozenDictionary();
+                await CreateAsync(command, allItems, response, request.Creates, ct)
+                    .ConfigureAwait(false);
 
-                CloneItems(db, options, idempotentId, allItems, request.Clones, gaiaValues);
+                await CloneItemsAsync(command, allItems, request.Clones, ct).ConfigureAwait(false);
                 Edit(request.Edits, edits);
-                ChangeOrder(collection, request.ChangeOrders, response.ValidationErrors, edits);
+
+                await ChangeOrderAsync(
+                        command,
+                        request.ChangeOrders,
+                        response.ValidationErrors,
+                        edits,
+                        ct
+                    )
+                    .ConfigureAwait(false);
 
                 SwitchComplete(
                     request.SwitchCompleteIds,
@@ -119,96 +116,16 @@ public sealed class ToDoLiteDbService
                     edits
                 );
 
-                db.EditEntities(
-                    gaiaValues.UserId.ToString(),
-                    idempotentId,
-                    options.IsUseEvents,
-                    edits.ToItemsArray()
+                await command.ExecuteNonQueryAsync(
+                    edits
+                        .ToItemsArray()
+                        .Select(x => x.Id.CreateUpdateToDosQuery(x.GetUpdateProperties()))
+                        .ToArray(),
+                    ct
                 );
 
-                Delete(db, options, idempotentId, request.DeleteIds, allItems, edits, gaiaValues);
-
-                return TaskHelper.ConfiguredCompletedTask;
-            },
-            ct
-        );
-    }
-
-    private async ValueTask UpdateCore(HestiaGetResponse source, CancellationToken ct)
-    {
-        var database = await Factory.CreateAsync(ct);
-
-        await database.ExecuteAsync(
-            db =>
-            {
-                var collection = db.GetToDoEntityCollection();
-                var updateValues = GetToDoEntities(source);
-                var entities = updateValues.SelectAsSpan(x => x.item).ToArray();
-
-                if (entities.Length == 0)
-                {
-                    return TaskHelper.ConfiguredCompletedTask;
-                }
-
-                var exists = entities
-                    .Where(x => collection.Exists(Query.EQ("_id", x.Id)))
-                    .Select(x => x.Id)
-                    .ToArray();
-
-                var updates = updateValues
-                    .Where(x => exists.Contains(x.item.Id))
-                    .Select(x =>
-                    {
-                        var bsonDocument = x.item.ToBsonDocument();
-
-                        if (!x.isUpdateIsComplited)
-                        {
-                            var d = collection.FindById(x.item.Id);
-
-                            bsonDocument[nameof(ToDoEntity.IsCompleted)] = d[
-                                nameof(ToDoEntity.IsCompleted)
-                            ];
-                        }
-
-                        return bsonDocument;
-                    })
-                    .ToArray();
-
-                var inserts = entities
-                    .Where(x => !exists.Contains(x.Id))
-                    .Select(x => x.ToBsonDocument())
-                    .ToArray();
-
-                if (inserts.Length != 0)
-                {
-                    collection.Insert(inserts);
-                }
-
-                if (updates.Length != 0)
-                {
-                    collection.Update(updates);
-                }
-
-                if (source.Selectors is not null)
-                {
-                    var ids = source
-                        .Selectors.SelectMany(x => GetToDoEntities(x).Select(y => y.Id))
-                        .ToArray();
-
-                    var deleteIds = collection
-                        .Find(
-                            Query.Not(
-                                Query.In("_id", ids.SelectAsSpan(x => new BsonValue(x)).ToArray())
-                            )
-                        )
-                        .Select(x => x["_id"])
-                        .ToArray();
-
-                    if (deleteIds.Length != 0)
-                    {
-                        collection.Delete(Query.In("_id", deleteIds));
-                    }
-                }
+                await DeleteAsync(command, request.DeleteIds, allItems, edits, ct)
+                    .ConfigureAwait(false);
 
                 return TaskHelper.ConfiguredCompletedTask;
             },
@@ -225,30 +142,22 @@ public sealed class ToDoLiteDbService
         var database = await Factory.CreateAsync(ct);
 
         return await database.ExecuteAsync(
-            db =>
+            async command =>
             {
-                var collection = db.GetToDoEntityCollection();
-                var items = collection.FindAll().Select(x => x.ToToDoEntity()).ToArray();
+                var items = await command.ReadToDosAsync(ToDosExt.SelectQuery, ct).ToArrayAsync();
                 var response = CreateGetResponse(request, items, gaiaValues);
 
-                return TaskHelper.FromResult(response);
+                return response;
             },
             ct
         );
     }
 
-    private async ValueTask UpdateCore(HestiaPostRequest source, CancellationToken ct)
-    {
-        await ExecuteAsync(Guid.NewGuid(), new(), source, ct);
-    }
-
-    private void CloneItems(
-        UltraLiteDatabase database,
-        DbServiceOptions options,
-        Guid idempotentId,
+    private async ValueTask CloneItemsAsync(
+        DbCommand command,
         FrozenDictionary<Guid, ToDoEntity> allEntities,
         CloneToDoItem[] cloneItems,
-        DbValues dbValues
+        CancellationToken ct
     )
     {
         var items = cloneItems
@@ -258,12 +167,7 @@ public sealed class ToDoLiteDbService
             )
             .SelectMany();
 
-        database.AddEntities(
-            dbValues.UserId.ToString(),
-            idempotentId,
-            options.IsUseEvents,
-            items.ToArray()
-        );
+        await command.ExecuteNonQueryAsync(items.ToArray().CreateInsertQuery(), ct);
     }
 
     private IEnumerable<ToDoEntity> Clone(
@@ -732,14 +636,12 @@ public sealed class ToDoLiteDbService
         }
     }
 
-    private void Delete(
-        UltraLiteDatabase database,
-        DbServiceOptions options,
-        Guid idempotentId,
+    private async ValueTask DeleteAsync(
+        DbCommand command,
         Guid[] ids,
         FrozenDictionary<Guid, ToDoEntity> allItems,
         AutoDictionary<Guid, EditToDoEntity> edits,
-        DbValues dbValues
+        CancellationToken ct
     )
     {
         if (ids.Length == 0)
@@ -762,12 +664,7 @@ public sealed class ToDoLiteDbService
             edit.ReferenceId = null;
         }
 
-        database.DeleteEntities(
-            dbValues.UserId.ToString(),
-            idempotentId,
-            options.IsUseEvents,
-            allIds
-        );
+        await command.ExecuteNonQueryAsync(allIds.CreateSelectToDosQuery(), ct);
     }
 
     private IEnumerable<Guid> GetChildrenIds(
@@ -791,11 +688,12 @@ public sealed class ToDoLiteDbService
         }
     }
 
-    private void ChangeOrder(
-        UltraLiteCollection<BsonDocument> collection,
+    private async ValueTask ChangeOrderAsync(
+        DbCommand command,
         ChangeOrder[] changeOrders,
         List<ValidationError> errors,
-        AutoDictionary<Guid, EditToDoEntity> edits
+        AutoDictionary<Guid, EditToDoEntity> edits,
+        CancellationToken ct
     )
     {
         if (changeOrders.Length == 0)
@@ -805,40 +703,39 @@ public sealed class ToDoLiteDbService
 
         var allInsertIds = changeOrders.SelectMany(x => x.InsertIds).Distinct().ToArray();
 
-        var insertItems = collection
-            .Find(Query.In("_id", allInsertIds.SelectAsSpan(x => new BsonValue(x)).ToArray()))
-            .Select(x => x.ToToDoEntity())
-            .ToArray();
+        var insertItems = await command
+            .ReadToDosAsync(allInsertIds.CreateSelectToDosQuery(), ct)
+            .ToArrayAsync();
 
         var insertItemsDictionary = insertItems.ToDictionary(x => x.Id).ToFrozenDictionary();
         var startIds = changeOrders.SelectAsMemory(x => x.StartId).Distinct().ToArray();
 
-        var startItems = collection
-            .Find(Query.In("_id", startIds.SelectAsSpan(x => new BsonValue(x)).ToArray()))
-            .Select(x => x.ToToDoEntity())
-            .ToArray();
+        var startItems = await command
+            .ReadToDosAsync(startIds.CreateSelectToDosQuery(), ct)
+            .ToArrayAsync();
 
         var startItemsDictionary = startItems.ToDictionary(x => x.Id).ToFrozenDictionary();
-
         var parentItems = startItems.SelectAsMemory(x => x.ParentId).Distinct().ToArray();
 
-        var allSiblings = collection
-            .Find(
-                Query.In(
-                    nameof(ToDoEntity.ParentId),
-                    parentItems.SelectAsSpan(x => new BsonValue(x)).ToArray()
-                )
+        var allSiblings = await command
+            .ReadToDosAsync(
+                new SqlQuery(
+                    $"{ToDosExt.SelectQuery} WHERE ParentId IN ({parentItems.ToParameterNames("Id")});",
+                    parentItems.ToQueryParameters("Id")
+                ),
+                ct
             )
-            .Select(x => x.ToToDoEntity())
-            .ToArray();
+            .ToArrayAsync();
 
         if (startItems.Any(x => x.ParentId is null))
         {
-            allSiblings = collection
-                .Find(Query.EQ(nameof(ToDoEntity.ParentId), BsonValue.Null))
-                .Select(x => x.ToToDoEntity())
-                .Concat(allSiblings)
-                .ToArray();
+            allSiblings =
+            [
+                .. await command
+                    .ReadToDosAsync($"{ToDosExt.SelectQuery} WHERE ParentId IS NULL;", ct)
+                    .ToArrayAsync(),
+                .. allSiblings,
+            ];
         }
 
         for (var index = 0; index < changeOrders.Length; index++)
@@ -891,14 +788,12 @@ public sealed class ToDoLiteDbService
         }
     }
 
-    private void Create(
-        UltraLiteDatabase database,
-        UltraLiteCollection<BsonDocument> collection,
-        DbServiceOptions options,
-        Guid idempotentId,
+    private async ValueTask CreateAsync(
+        DbCommand command,
+        FrozenDictionary<Guid, ToDoEntity> items,
         HestiaPostResponse response,
         ShortToDo[] creates,
-        DbValues dbValues
+        CancellationToken ct
     )
     {
         if (creates.Length == 0)
@@ -911,30 +806,39 @@ public sealed class ToDoLiteDbService
         foreach (var create in creates)
         {
             var errorCount = response.ValidationErrors.Count;
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create.Name, nameof(create.Name))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create.Description, nameof(create.Description))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.DueDate))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.Link))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.AnnuallyDays))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.MonthlyDays))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.WeeklyDays))
             );
+
             response.ValidationErrors.AddRange(
                 _toDoValidator.Validate(create, nameof(create.DaysOffset))
             );
+
             response.ValidationErrors.AddRange(_toDoValidator.Validate(create, "Reference"));
 
             if (errorCount != response.ValidationErrors.Count)
@@ -944,21 +848,11 @@ public sealed class ToDoLiteDbService
 
             var entity = create.ToToDoEntity();
             adds.Add(entity);
-
-            var query = entity.ParentId is null
-                ? Query.EQ(nameof(ToDoEntity.ParentId), BsonValue.Null)
-                : Query.EQ(nameof(ToDoEntity.ParentId), entity.ParentId);
-
-            var siblingCount = collection.Count(query);
+            var siblingCount = items.Values.Count(x => x.ParentId == entity.ParentId);
             entity.OrderIndex = (uint)siblingCount + 1;
         }
 
-        database.AddEntities(
-            dbValues.UserId.ToString(),
-            idempotentId,
-            options.IsUseEvents,
-            adds.ToArray()
-        );
+        await command.ExecuteNonQueryAsync(adds.ToArray().CreateInsertQuery(), ct);
     }
 
     private HestiaGetResponse CreateGetResponse(
@@ -1323,41 +1217,6 @@ public sealed class ToDoLiteDbService
         foreach (var item in GetParents(allItems, parent.ParentId.Value))
         {
             yield return item;
-        }
-    }
-
-    private static (bool isUpdateIsComplited, ToDoEntity item)[] GetToDoEntities(
-        HestiaGetResponse source
-    )
-    {
-        return source
-            .Items.Select(x => (true, x.ToToDoEntity()))
-            .Concat(source.Children.SelectMany(x => x.Value).Select(x => (true, x.ToToDoEntity())))
-            .Concat(source.Search.Select(x => (true, x.ToToDoEntity())))
-            .Concat(source.Today.Select(x => (true, x.ToToDoEntity())))
-            .Concat(
-                source.Leafs.SelectMany(x => x.Value).Select(x => (true, x.Item.ToToDoEntity()))
-            )
-            .Concat(source.Roots?.Select(x => (true, x.Item.ToToDoEntity())) ?? [])
-            .Concat(source.Favorites?.Select(x => (true, x.Item.ToToDoEntity())) ?? [])
-            .Concat(source.Parents.SelectMany(x => x.Value).Select(x => (false, x.ToToDoEntity())))
-            .Concat(source.Selectors?.SelectMany(GetToDoEntities).Select(x => (false, x)) ?? [])
-            .Concat(source.Bookmarks?.Select(x => (false, x.ToToDoEntity())) ?? [])
-            .GroupBy(x => x.Item2.Id)
-            .Select(x => x.Any(y => y.Item1) ? x.First(y => y.Item1) : x.First())
-            .ToArray();
-    }
-
-    private static IEnumerable<ToDoEntity> GetToDoEntities(ToDoSelector selector)
-    {
-        yield return selector.Item.ToToDoEntity();
-
-        foreach (var child in selector.Children)
-        {
-            foreach (var item in GetToDoEntities(child))
-            {
-                yield return item;
-            }
         }
     }
 }
