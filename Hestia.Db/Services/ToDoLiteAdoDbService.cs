@@ -26,9 +26,9 @@ public sealed class ToDoLiteAdoDbService
         IFactory<DbValues> dbValuesFactory,
         ToDoParametersFillerService toDoParametersFillerService,
         IToDoValidator toDoValidator,
-        ILogger logger
+        ILoggerFactory logger
     )
-        : base(factory, logger)
+        : base(factory, logger.CreateLogger<ToDoLiteAdoDbService>())
     {
         _dbValuesFactory = dbValuesFactory;
         _toDoParametersFillerService = toDoParametersFillerService;
