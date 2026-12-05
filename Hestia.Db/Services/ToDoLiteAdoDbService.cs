@@ -126,8 +126,6 @@ public sealed class ToDoLiteAdoDbService
 
                 await DeleteAsync(command, request.DeleteIds, allItems, edits, ct)
                     .ConfigureAwait(false);
-
-                return TaskHelper.ConfiguredCompletedTask;
             },
             ct
         );
@@ -668,7 +666,10 @@ public sealed class ToDoLiteAdoDbService
             edit.ReferenceId = null;
         }
 
-        await command.ExecuteNonQueryAsync(allIds.CreateSelectToDosQuery(), ct);
+        if (allIds.Length > 0)
+        {
+            await command.ExecuteNonQueryAsync(allIds.CreateDeleteToDosQuery(), ct);
+        }
     }
 
     private IEnumerable<Guid> GetChildrenIds(
