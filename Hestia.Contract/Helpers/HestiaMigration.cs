@@ -1,17 +1,18 @@
 ﻿using System.Collections.Frozen;
+using Nestor.Db.Models;
 
 namespace Hestia.Contract.Helpers;
 
 public static class HestiaMigration
 {
-    public static readonly FrozenDictionary<int, string> Migrations;
+    public static readonly FrozenDictionary<string, SqlQuery> Migrations;
 
     static HestiaMigration()
     {
-        Migrations = new Dictionary<int, string>
+        Migrations = new Dictionary<string, SqlQuery>
         {
             {
-                5,
+                "0000_00_00_02_01",
                 @"
 CREATE TABLE IF NOT EXISTS ToDos (
     Id TEXT PRIMARY KEY NOT NULL,
@@ -49,9 +50,9 @@ CREATE TABLE IF NOT EXISTS ToDos (
 );
 "
             },
-            { 7, "UPDATE ToDos SET NormalizeName = UPPER(Name);" },
+            { "0000_00_00_02_02", "UPDATE ToDos SET NormalizeName = UPPER(Name);" },
             {
-                14,
+                "0000_00_00_02_03",
                 @"
 CREATE TABLE IF NOT EXISTS ToDos_New (
     Id TEXT PRIMARY KEY NOT NULL,
@@ -87,9 +88,9 @@ CREATE TABLE IF NOT EXISTS ToDos_New (
 );
 "
             },
-            { 15, "INSERT INTO ToDos_New SELECT * FROM ToDos;" },
-            { 16, "DROP TABLE ToDos;" },
-            { 17, "ALTER TABLE ToDos_New RENAME TO ToDos;" },
+            { "0000_00_00_02_04", "INSERT INTO ToDos_New SELECT * FROM ToDos;" },
+            { "0000_00_00_02_05", "DROP TABLE ToDos;" },
+            { "0000_00_00_02_06", "ALTER TABLE ToDos_New RENAME TO ToDos;" },
         }.ToFrozenDictionary();
     }
 }
