@@ -116,13 +116,12 @@ public sealed class ToDoLiteAdoDbService
                     edits
                 );
 
-                await command.ExecuteNonQueryAsync(
-                    edits
-                        .ToItemsArray()
-                        .Select(x => x.Id.CreateUpdateToDosQuery(x.GetUpdateProperties()))
-                        .ToArray(),
-                    ct
-                );
+                var editSqlQueries = edits
+                    .ToItemsArray()
+                    .Select(x => x.Id.CreateUpdateToDosQuery(x.GetUpdateProperties()))
+                    .ToArray();
+
+                await command.ExecuteNonQueryAsync(editSqlQueries, ct);
 
                 await DeleteAsync(command, request.DeleteIds, allItems, edits, ct)
                     .ConfigureAwait(false);
