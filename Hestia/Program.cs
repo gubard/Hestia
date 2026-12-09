@@ -8,9 +8,8 @@ using Nestor.Db.LiteDb.Helpers;
 using Nestor.Db.Models;
 using Zeus.Helpers;
 
-DefaultBsonDocument.AddDefaultBsonDocument(
-    nameof(ToDoEntity),
-    i => new ToDoEntity { Id = i }.ToBsonDocument()
+DefaultBsonDocument.AddDefaultBsonDocument(nameof(ToDoEntity), i =>
+    new ToDoEntity { Id = i }.ToBsonDocument()
 );
 
 var migration = new Dictionary<string, SqlQuery>();
@@ -39,12 +38,9 @@ await WebApplication
         HestiaPostRequest,
         HestiaGetResponse,
         HestiaPostResponse
-    >(
-        migration.ToFrozenDictionary(),
-        "Hestia",
-        builder =>
-            builder
-                .Services.AddSingleton(HestiaJsonContext.Default.Options)
-                .AddTransient<ToDoParametersFillerService>()
-                .AddTransient<IToDoValidator, ToDoValidator>()
+    >(migration.ToFrozenDictionary(), "Hestia", builder =>
+        builder
+            .Services.AddSingleton(HestiaJsonContext.Default.Options)
+            .AddTransient<ToDoParametersFillerService>()
+            .AddTransient<IToDoValidator, ToDoValidator>()
     );
